@@ -1,7 +1,13 @@
 {
   "version": 2,
   "builds": [
-    {"src": "api/index.py", "use": "@vercel/python"}
+    {
+      "src": "api/index.py",
+      "use": "@vercel/python",
+      "config": {
+        "includeFiles": "data/**/*.csv.gz"
+      }
+    }
   ],
   "routes": [
     {"src": "/(.*)", "dest": "api/index.py"}
