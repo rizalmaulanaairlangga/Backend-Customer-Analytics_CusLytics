@@ -27,7 +27,29 @@ class DatasetManager:
     _customer_analytics_cache: Optional[Dict[str, Any]] = None
     
     @classmethod
+    def _ensure_dataset_files(cls) -> None:
+        files = [settings.DATA_PATH, settings.SALES_DATA_PATH, settings.CUSTOMER_RFM_TRANSACTIONS_PATH, settings.CUSTOMER_RFM_PATH]
+        if all(os.path.exists(str(p)) for p in files):
+            return
+        url = settings.SUPABASE_URL.rstrip('/')
+        key = settings.SUPABASE_SERVICE_ROLE_KEY
+        if not url or not key:
+            return
+        import httpx
+        os.makedirs(settings.DATA_PATH.parent, exist_ok=True)
+        with httpx.Client(timeout=120.0) as client:
+            for p in files:
+                if os.path.exists(str(p)):
+                    continue
+                name = p.name
+                resp = client.get(f"{url}/storage/v1/object/public/datasets/{name}")
+                if resp.status_code == 200:
+                    p.write_bytes(resp.content)
+
+    @classmethod
     def _read_csv(cls, path: str, **kwargs) -> pd.DataFrame:
+        if not os.path.exists(path):
+            cls._ensure_dataset_files()
         if not os.path.exists(path):
             raise FileNotFoundError(f"Dataset file {path} was not found.")
         with open(path, "rb") as dataset_file:
