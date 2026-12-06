@@ -8,5 +8,6 @@ storage/experiments.json
 .pytest_cache
 
 data/*.csv
+data/*.csv.gz
 data/*.xlsx
 storage/experiments.json

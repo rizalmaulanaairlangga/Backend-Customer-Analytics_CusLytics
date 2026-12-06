@@ -1,3 +1,4 @@
+import gzip
 import os
 import tempfile
 import unittest
@@ -157,6 +158,118 @@ class DatasetLoaderTests(unittest.TestCase):
                 self.assertEqual(len(DatasetManager.get_clean_data()), 2)
                 self.assertEqual(len(DatasetManager.get_customer_clean_data()), 2)
                 self.assertEqual(DatasetManager.get_observation_date_str(), "2011-01-04")
+
+
+class _FakeSupabaseResponse:
+    def __init__(self, status_code, content=b""):
+        self.status_code = status_code
+        self.content = content
+
+
+class _FakeStorageClient:
+    calls = []
+    payloads = {}
+    status_code = 200
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def get(self, url, headers=None):
+        type(self).calls.append((url, headers))
+        if type(self).status_code != 200:
+            return _FakeSupabaseResponse(type(self).status_code)
+        object_name = url.rsplit("/", 1)[-1]
+        csv_name = object_name[:-3] if object_name.endswith(".gz") else object_name
+        return _FakeSupabaseResponse(200, type(self).payloads[csv_name])
+
+
+class SupabaseStorageDownloadTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp_dir.cleanup)
+        root = Path(self.temp_dir.name)
+        self.runtime_root = root / "runtime"
+        self.missing_dir = root / "missing"
+        settings_patch = patch.multiple(
+            settings,
+            DATA_PATH=self.missing_dir / "cleaned_transactions.csv",
+            SALES_DATA_PATH=self.missing_dir / "sales_transactions.csv",
+            CUSTOMER_RFM_TRANSACTIONS_PATH=self.missing_dir / "customer_rfm_transactions.csv",
+            CUSTOMER_RFM_PATH=self.missing_dir / "customer_rfm.csv",
+            SUPABASE_URL="https://testproj.supabase.co",
+            SUPABASE_SERVICE_ROLE_KEY="test-service-key",
+            SUPABASE_DATASET_BUCKET="datasets",
+            SUPABASE_DATASET_PREFIX="v1",
+        )
+        settings_patch.start()
+        self.addCleanup(settings_patch.stop)
+        env_patch = patch.dict(os.environ, {"RUNTIME_DIR": str(self.runtime_root)})
+        env_patch.start()
+        self.addCleanup(env_patch.stop)
+        _FakeStorageClient.calls = []
+        _FakeStorageClient.status_code = 200
+        _FakeStorageClient.payloads = {
+            name: gzip.compress(f"data:{name}\n".encode("utf-8"))
+            for name in (
+                "cleaned_transactions.csv",
+                "sales_transactions.csv",
+                "customer_rfm_transactions.csv",
+                "customer_rfm.csv",
+            )
+        }
+
+    def test_downloads_missing_files_from_supabase_storage_and_decompresses(self):
+        with patch("httpx.Client", _FakeStorageClient):
+            resolved = DatasetManager._ensure_dataset_files()
+
+        self.assertEqual(len(resolved), 4)
+        for path in resolved:
+            self.assertTrue(path.is_file(), path)
+            self.assertEqual(path.read_text(encoding="utf-8"), f"data:{path.name}\n")
+            self.assertEqual(path.parent, self.runtime_root / "data")
+
+        self.assertEqual(len(_FakeStorageClient.calls), 4)
+        first_url, first_headers = _FakeStorageClient.calls[0]
+        self.assertEqual(
+            first_url,
+            "https://testproj.supabase.co/storage/v1/object/datasets/v1/cleaned_transactions.csv.gz",
+        )
+        self.assertEqual(first_headers["apikey"], "test-service-key")
+        self.assertEqual(first_headers["Authorization"], "Bearer test-service-key")
+
+    def test_uses_runtime_cache_without_downloading(self):
+        runtime_data = self.runtime_root / "data"
+        runtime_data.mkdir(parents=True)
+        for name in _FakeStorageClient.payloads:
+            (runtime_data / name).write_bytes(b"cached")
+
+        class _FailingClient:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("download must not run when the runtime cache exists")
+
+        with patch("httpx.Client", _FailingClient):
+            resolved = DatasetManager._ensure_dataset_files()
+
+        self.assertEqual({path.name for path in resolved}, set(_FakeStorageClient.payloads))
+        for path in resolved:
+            self.assertEqual(path.read_bytes(), b"cached")
+
+    def test_raises_clear_error_when_supabase_object_missing(self):
+        _FakeStorageClient.status_code = 404
+
+        with patch("httpx.Client", _FakeStorageClient):
+            with self.assertRaises(RuntimeError) as caught:
+                DatasetManager._ensure_dataset_files()
+
+        message = str(caught.exception)
+        self.assertIn("cleaned_transactions.csv", message)
+        self.assertIn("Supabase Storage", message)
 
 
 class DateFilteringTests(unittest.TestCase):

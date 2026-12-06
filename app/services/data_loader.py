@@ -70,6 +70,11 @@ class DatasetManager:
         import httpx
         runtime_dir = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data'
         os.makedirs(runtime_dir, exist_ok=True)
+        base_url = settings.SUPABASE_URL.rstrip('/')
+        service_key = settings.SUPABASE_SERVICE_ROLE_KEY
+        bucket = settings.SUPABASE_DATASET_BUCKET.strip('/')
+        prefix = settings.SUPABASE_DATASET_PREFIX.strip('/')
+        object_prefix = f'{bucket}/{prefix}' if prefix else bucket
         with httpx.Client(timeout=300.0, follow_redirects=True) as client:
             new_resolved = []
             for configured_path in configured:
@@ -77,17 +82,33 @@ class DatasetManager:
                 if os.path.exists(str(target)):
                     new_resolved.append(target)
                     continue
+                if not base_url or not service_key:
+                    raise RuntimeError(
+                        f"Dataset file '{configured_path.name}' is not available locally "
+                        "and Supabase is not configured (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)."
+                    )
                 target = runtime_dir / configured_path.name
+                headers = {'apikey': service_key, 'Authorization': f'Bearer {service_key}'}
                 payload = None
-                resp = client.get(f"{settings.GITHUB_RAW_BASE}/{configured_path.name}.gz")
+                resp = client.get(f'{base_url}/storage/v1/object/{object_prefix}/{configured_path.name}.gz', headers=headers)
                 if resp.status_code == 200:
-                    payload = gzip.decompress(resp.content)
+                    try:
+                        payload = gzip.decompress(resp.content)
+                    except OSError as exc:
+                        raise RuntimeError(
+                            f"Dataset file '{configured_path.name}' from Supabase Storage "
+                            f"'{object_prefix}' is not valid gzip data: {exc}"
+                        ) from exc
                 else:
-                    resp = client.get(f"{settings.GITHUB_RAW_BASE}/{configured_path.name}")
+                    resp = client.get(f'{base_url}/storage/v1/object/{object_prefix}/{configured_path.name}', headers=headers)
                     if resp.status_code == 200:
                         payload = resp.content
-                if payload is not None:
-                    target.write_bytes(payload)
+                if payload is None:
+                    raise RuntimeError(
+                        f"Dataset file '{configured_path.name}' could not be downloaded from Supabase Storage "
+                        f"'{object_prefix}' (HTTP {resp.status_code})."
+                    )
+                target.write_bytes(payload)
                 new_resolved.append(target)
             return new_resolved
 
