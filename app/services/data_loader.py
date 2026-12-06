@@ -48,10 +48,6 @@ class DatasetManager:
         resolved = [cls._resolve_dataset_path(p) for p in configured]
         if all(os.path.exists(str(p)) for p in resolved):
             return resolved
-        url = settings.SUPABASE_URL.rstrip('/')
-        key = settings.SUPABASE_SERVICE_ROLE_KEY
-        if not url or not key:
-            return resolved
         import gzip
         import httpx
         runtime_dir = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data'
@@ -64,13 +60,16 @@ class DatasetManager:
                     new_resolved.append(target)
                     continue
                 target = runtime_dir / configured_path.name
-                resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}.gz")
+                payload = None
+                resp = client.get(f"{settings.GITHUB_RAW_BASE}/{configured_path.name}.gz")
                 if resp.status_code == 200:
-                    target.write_bytes(gzip.decompress(resp.content))
+                    payload = gzip.decompress(resp.content)
                 else:
-                    resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}")
+                    resp = client.get(f"{settings.GITHUB_RAW_BASE}/{configured_path.name}")
                     if resp.status_code == 200:
-                        target.write_bytes(resp.content)
+                        payload = resp.content
+                if payload is not None:
+                    target.write_bytes(payload)
                 new_resolved.append(target)
             return new_resolved
 

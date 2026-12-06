@@ -47,6 +47,7 @@ class Settings(BaseModel):
 
     SUPABASE_URL: str = os.getenv('SUPABASE_URL', '')
     SUPABASE_SERVICE_ROLE_KEY: str = os.getenv('SUPABASE_SERVICE_ROLE_KEY', '')
+    GITHUB_RAW_BASE: str = os.getenv('GITHUB_RAW_BASE', 'https://raw.githubusercontent.com/rizalmaulanaairlangga/Backend-Customer-Analytics_CusLytics/main/data')
     GUEST_SESSION_HOURS: int = int(os.getenv('GUEST_SESSION_HOURS', '12'))
     CRON_SECRET: str = os.getenv('CRON_SECRET', '')
     ALLOWED_ORIGINS: str = os.getenv('ALLOWED_ORIGINS', '*')
