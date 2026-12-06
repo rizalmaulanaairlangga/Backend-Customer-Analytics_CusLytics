@@ -11,12 +11,11 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Dataset CSV besar (raw besar diabaikan; versi .gz dipush)
+# Dataset production disimpan di Supabase Storage; salinan lokal hanya untuk development
 *.csv
+*.csv.gz
 *.xlsx
 Year 2009-2010.csv
-!data/customer_rfm.csv
-!data/*.csv.gz
 
 # Runtime experiment history
 storage/experiments.json
