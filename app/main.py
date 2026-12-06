@@ -13,7 +13,7 @@ async def lifespan(app: FastAPI):
     print(f"[{settings.PROJECT_NAME}] Starting application...")
     try:
         # 1. Load the configured cleaned transaction dataset and its derived data files
-        DatasetManager.load_dataset()
+        DatasetManager.ensure_loaded()
         # 2. Initialize persistent experiment history store
         ExperimentStore.initialize()
     except Exception as e:

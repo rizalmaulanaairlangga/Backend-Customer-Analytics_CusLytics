@@ -2,6 +2,7 @@ import os
 import re
 import hashlib
 import datetime
+import threading
 from pathlib import Path
 from typing import Dict, Any, List, Optional
 import numpy as np
@@ -23,6 +24,7 @@ class DatasetManager:
     _quality_snapshots: Dict[str, Dict[str, Any]] = {}
     _ready: bool = False
     _load_attempted: bool = False
+    _load_lock = threading.Lock()
     _observation_date: Optional[pd.Timestamp] = None
     _date_range: Dict[str, str] = {}
     _loaded_at: Optional[str] = None
@@ -51,13 +53,14 @@ class DatasetManager:
     def ensure_loaded(cls) -> bool:
         if cls.is_ready():
             return True
-        if cls._load_attempted:
-            return False
-        try:
-            cls.load_dataset()
-        except Exception as exc:
-            print(f"[DatasetManager] Dataset load failed: {exc}")
-            return False
+        with cls._load_lock:
+            if cls.is_ready():
+                return True
+            try:
+                cls.load_dataset()
+            except Exception as exc:
+                print(f"[DatasetManager] Dataset load failed: {exc}")
+                return False
         return cls.is_ready()
 
     @classmethod
@@ -66,7 +69,6 @@ class DatasetManager:
         resolved = [cls._resolve_dataset_path(p) for p in configured]
         if all(os.path.exists(str(p)) for p in resolved):
             return resolved
-        import gzip
         import httpx
         runtime_dir = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data'
         os.makedirs(runtime_dir, exist_ok=True)
@@ -87,22 +89,17 @@ class DatasetManager:
                         f"Dataset file '{configured_path.name}' is not available locally "
                         "and Supabase is not configured (SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY)."
                     )
-                target = runtime_dir / configured_path.name
                 headers = {'apikey': service_key, 'Authorization': f'Bearer {service_key}'}
+                target = runtime_dir / (configured_path.name + '.gz')
                 payload = None
                 resp = client.get(f'{base_url}/storage/v1/object/{object_prefix}/{configured_path.name}.gz', headers=headers)
                 if resp.status_code == 200:
-                    try:
-                        payload = gzip.decompress(resp.content)
-                    except OSError as exc:
-                        raise RuntimeError(
-                            f"Dataset file '{configured_path.name}' from Supabase Storage "
-                            f"'{object_prefix}' is not valid gzip data: {exc}"
-                        ) from exc
+                    payload = resp.content
                 else:
                     resp = client.get(f'{base_url}/storage/v1/object/{object_prefix}/{configured_path.name}', headers=headers)
                     if resp.status_code == 200:
                         payload = resp.content
+                        target = runtime_dir / configured_path.name
                 if payload is None:
                     raise RuntimeError(
                         f"Dataset file '{configured_path.name}' could not be downloaded from Supabase Storage "

@@ -224,14 +224,16 @@ class SupabaseStorageDownloadTests(unittest.TestCase):
             )
         }
 
-    def test_downloads_missing_files_from_supabase_storage_and_decompresses(self):
+    def test_downloads_missing_files_from_supabase_storage_and_caches_gz(self):
         with patch("httpx.Client", _FakeStorageClient):
             resolved = DatasetManager._ensure_dataset_files()
 
         self.assertEqual(len(resolved), 4)
         for path in resolved:
             self.assertTrue(path.is_file(), path)
-            self.assertEqual(path.read_text(encoding="utf-8"), f"data:{path.name}\n")
+            self.assertTrue(path.name.endswith(".csv.gz"), path)
+            csv_name = path.name[:-3]
+            self.assertEqual(path.read_bytes(), _FakeStorageClient.payloads[csv_name])
             self.assertEqual(path.parent, self.runtime_root / "data")
 
         self.assertEqual(len(_FakeStorageClient.calls), 4)
@@ -270,6 +272,23 @@ class SupabaseStorageDownloadTests(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("cleaned_transactions.csv", message)
         self.assertIn("Supabase Storage", message)
+
+    def test_ensure_loaded_retries_after_previous_attempt(self):
+        def fake_load(cls):
+            cls._ready = True
+            cls._raw_df = object()
+            cls._clean_df = object()
+            cls._rfm_df = object()
+
+        with patch.multiple(
+            DatasetManager,
+            _ready=False,
+            _load_attempted=True,
+            _raw_df=None,
+            _clean_df=None,
+            _rfm_df=None,
+        ), patch.object(DatasetManager, "load_dataset", classmethod(fake_load)):
+            self.assertTrue(DatasetManager.ensure_loaded())
 
 
 class DateFilteringTests(unittest.TestCase):
