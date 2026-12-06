@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +82,80 @@ class DatasetLoaderTests(unittest.TestCase):
                     {"start": "2010-01-01", "end": "2011-01-03"},
                 )
                 self.assertEqual(DatasetManager.get_rfm_data().iloc[0]["Frequency"], 2)
+                self.assertEqual(DatasetManager.get_observation_date_str(), "2011-01-04")
+
+    def test_loads_from_runtime_dir_when_configured_files_missing(self):
+        source = pd.DataFrame(
+            [
+                ["A-1", "P1", "Product 1", 2, "2010-01-01 10:00:00", 5.0, 123, "UK", "Year 2009-2010"],
+                ["A-2", "P1", "Product 1", 3, "2011-01-03 10:00:00", 5.0, 123, "UK", "Year 2010-2011"],
+                ["C-3", "P1", "Product 1", -1, "2011-01-04 10:00:00", 5.0, 123, "UK", "Year 2010-2011"],
+            ],
+            columns=[
+                "Invoice",
+                "StockCode",
+                "Description",
+                "Quantity",
+                "InvoiceDate",
+                "Price",
+                "Customer ID",
+                "Country",
+                "SourceSheet",
+            ],
+        )
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            runtime_root = Path(temp_dir) / "runtime"
+            runtime_data = runtime_root / "data"
+            runtime_data.mkdir(parents=True)
+            master_path = runtime_data / "cleaned_transactions.csv"
+            sales_path = runtime_data / "sales_transactions.csv"
+            customer_transactions_path = runtime_data / "customer_rfm_transactions.csv"
+            rfm_path = runtime_data / "customer_rfm.csv"
+            source.to_csv(master_path, index=False, encoding="utf-8-sig")
+
+            sales = source.iloc[:2].copy()
+            sales["Revenue"] = sales["Quantity"] * sales["Price"]
+            sales.to_csv(sales_path, index=False, encoding="utf-8-sig")
+            sales.to_csv(customer_transactions_path, index=False, encoding="utf-8-sig")
+            pd.DataFrame(
+                [
+                    {
+                        "Customer ID": "123",
+                        "Recency": 1,
+                        "Frequency": 2,
+                        "Monetary": 25.0,
+                        "LastPurchaseDate": "2011-01-03 10:00:00",
+                        "SnapshotDate": "2011-01-04",
+                    }
+                ]
+            ).to_csv(rfm_path, index=False, encoding="utf-8-sig")
+
+            missing_dir = Path(temp_dir) / "missing"
+            with patch.multiple(
+                settings,
+                DATA_PATH=missing_dir / "cleaned_transactions.csv",
+                SALES_DATA_PATH=missing_dir / "sales_transactions.csv",
+                CUSTOMER_RFM_TRANSACTIONS_PATH=missing_dir / "customer_rfm_transactions.csv",
+                CUSTOMER_RFM_PATH=missing_dir / "customer_rfm.csv",
+            ), patch.multiple(
+                DatasetManager,
+                _raw_df=None,
+                _clean_df=None,
+                _customer_clean_df=None,
+                _rfm_df=None,
+                _quality_snapshot=None,
+                _quality_snapshots={},
+                _ready=False,
+                _observation_date=None,
+                _date_range={},
+                _loaded_at=None,
+            ), patch.dict(os.environ, {"RUNTIME_DIR": str(runtime_root)}):
+                DatasetManager.load_dataset()
+
+                self.assertTrue(DatasetManager.is_ready())
+                self.assertEqual(len(DatasetManager.get_clean_data()), 2)
+                self.assertEqual(len(DatasetManager.get_customer_clean_data()), 2)
                 self.assertEqual(DatasetManager.get_observation_date_str(), "2011-01-04")
 
 

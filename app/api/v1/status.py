@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from app.config import settings
+from app.services.data_loader import DatasetManager
 
 router = APIRouter(tags=["Status"])
 
@@ -14,7 +15,7 @@ def get_status():
         ("sales_transactions.csv", settings.SALES_DATA_PATH),
     )
     files = [
-        {"name": name, "available": path.is_file()}
+        {"name": name, "available": DatasetManager.resolve_dataset_path(path).is_file()}
         for name, path in required_files
     ]
     missing_files = [file["name"] for file in files if not file["available"]]

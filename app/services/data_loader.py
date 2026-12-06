@@ -22,6 +22,7 @@ class DatasetManager:
     _quality_snapshot: Optional[Dict[str, Any]] = None
     _quality_snapshots: Dict[str, Dict[str, Any]] = {}
     _ready: bool = False
+    _load_attempted: bool = False
     _observation_date: Optional[pd.Timestamp] = None
     _date_range: Dict[str, str] = {}
     _loaded_at: Optional[str] = None
@@ -41,6 +42,23 @@ class DatasetManager:
         if os.path.exists(str(runtime_gz)):
             return runtime_gz
         return configured
+
+    @classmethod
+    def resolve_dataset_path(cls, path: Path) -> Path:
+        return cls._resolve_dataset_path(path)
+
+    @classmethod
+    def ensure_loaded(cls) -> bool:
+        if cls.is_ready():
+            return True
+        if cls._load_attempted:
+            return False
+        try:
+            cls.load_dataset()
+        except Exception as exc:
+            print(f"[DatasetManager] Dataset load failed: {exc}")
+            return False
+        return cls.is_ready()
 
     @classmethod
     def _ensure_dataset_files(cls) -> List[Path]:
@@ -76,7 +94,11 @@ class DatasetManager:
     @classmethod
     def _read_csv(cls, path: str, **kwargs) -> pd.DataFrame:
         if not os.path.exists(path):
-            cls._ensure_dataset_files()
+            wanted = Path(path).name
+            for candidate in cls._ensure_dataset_files():
+                if Path(candidate).name in (wanted, wanted + '.gz'):
+                    path = str(candidate)
+                    break
         if not os.path.exists(path):
             gz = path + '.gz' if not path.endswith('.gz') else path
             if os.path.exists(gz):
@@ -93,6 +115,7 @@ class DatasetManager:
     @classmethod
     def load_dataset(cls, csv_path: Optional[str] = None):
         cls._ready = False
+        cls._load_attempted = True
         cls._customer_analytics_cache = None
         configured_main = Path(csv_path) if csv_path else settings.DATA_PATH
         resolved_main, resolved_sales, resolved_customer, resolved_rfm = [cls._resolve_dataset_path(configured_main)] + cls._ensure_dataset_files()[1:] if csv_path else cls._ensure_dataset_files()
@@ -493,7 +516,7 @@ class DatasetManager:
             "source": "api"
         }
 
-        customer_tx_cols = list(cls._read_csv(str(settings.CUSTOMER_RFM_TRANSACTIONS_PATH), nrows=0).columns)
+        customer_tx_cols = list(cls._read_csv(str(resolved_customer), nrows=0).columns)
         customer_tx_date_range = {
             "start": customer_df["InvoiceDate"].min().strftime("%Y-%m-%d"),
             "end": customer_df["InvoiceDate"].max().strftime("%Y-%m-%d"),
@@ -537,7 +560,7 @@ class DatasetManager:
             "source": "api"
         }
 
-        rfm_cols = list(cls._read_csv(str(settings.CUSTOMER_RFM_PATH), nrows=0).columns)
+        rfm_cols = list(cls._read_csv(str(resolved_rfm), nrows=0).columns)
         rfm_column_meta = [
             {"sourceName": "Customer ID", "conceptualName": "Customer ID", "detectedType": "string", "role": "identifier", "validationStatus": "passed", "note": "Unique customer identifier."},
             {"sourceName": "Recency", "conceptualName": "Recency", "detectedType": "integer", "role": "measure", "validationStatus": "passed", "note": "Days since last purchase relative to SnapshotDate."},
@@ -1002,7 +1025,7 @@ class DatasetManager:
                     "message": "Uploaded file size does not match the reference dataset."
                 }
             expected_hash = hashlib.sha256()
-            with open(str(settings.DATA_PATH), "rb") as reference_file:
+            with open(str(resolved), "rb") as reference_file:
                 for chunk in iter(lambda: reference_file.read(1024 * 1024), b""):
                     expected_hash.update(chunk)
             if content_sha256 != expected_hash.hexdigest():

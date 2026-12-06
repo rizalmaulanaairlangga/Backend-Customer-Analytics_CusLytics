@@ -17,6 +17,7 @@ class DatasetVerifyRequest(BaseModel):
 @router.get("/status")
 def get_dataset_status(dataset: Optional[str] = Query(default=None)):
     """SRS FR-001: Check availability and status of the reference dataset."""
+    DatasetManager.ensure_loaded()
     if not DatasetManager.is_ready():
         raise DatasetNotReadyException()
 
@@ -97,6 +98,7 @@ def get_dataset_quality(dataset: Optional[str] = Query(default=None)):
     Returns the data quality profile, cleaning summary, anomaly indicators,
     and comprehensive data rules.
     """
+    DatasetManager.ensure_loaded()
     if not DatasetManager.is_ready():
         raise DatasetNotReadyException()
 
