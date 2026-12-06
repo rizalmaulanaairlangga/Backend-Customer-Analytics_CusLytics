@@ -85,9 +85,10 @@ class DatasetManager:
         cls._customer_analytics_cache = None
         configured_main = Path(csv_path) if csv_path else settings.DATA_PATH
         resolved_main, resolved_sales, resolved_customer, resolved_rfm = [cls._resolve_dataset_path(configured_main)] + cls._ensure_dataset_files()[1:] if csv_path else cls._ensure_dataset_files()
-        print(f"[DatasetManager] Loading dataset from {resolved_main}...")
+        path = str(resolved_main)
+        print(f"[DatasetManager] Loading dataset from {path}...")
         df = cls._read_csv(
-            str(resolved_main),
+            path,
             dtype={"Invoice": "string", "StockCode": "string"}
         )
         sales_df = cls._read_csv(
@@ -203,7 +204,7 @@ class DatasetManager:
             "dataset": {
                 "readStatus": "available",
                 "validationStatus": "passed",
-                "fileIdentity": os.path.basename(path),
+                "fileIdentity": os.path.basename(str(resolved_main)),
                 "rowCount": total_rows,
                 "columnCount": int(df.shape[1]),
                 "transactionDateRange": cls._date_range,
@@ -570,7 +571,7 @@ class DatasetManager:
         }
 
         cls._quality_snapshots = {
-            os.path.basename(path): cls._quality_snapshot,
+            os.path.basename(str(resolved_main)): cls._quality_snapshot,
             settings.DATA_PATH.name: cls._quality_snapshot,
             settings.SALES_DATA_PATH.name: sales_snapshot,
             settings.CUSTOMER_RFM_TRANSACTIONS_PATH.name: customer_tx_snapshot,
@@ -955,8 +956,9 @@ class DatasetManager:
         Verify whether the uploaded/selected file matches the reference file in the data directory.
         If it matches, reuse the dataset already loaded in memory at startup without reprocessing.
         """
-        expected_name = os.path.basename(str(settings.DATA_PATH))
-        expected_size = os.path.getsize(str(settings.DATA_PATH)) if os.path.exists(str(settings.DATA_PATH)) else None
+        resolved = cls._resolve_dataset_path(settings.DATA_PATH)
+        expected_name = os.path.basename(str(resolved))
+        expected_size = os.path.getsize(str(resolved)) if os.path.exists(str(resolved)) else None
         clean_name = os.path.basename(filename.strip()) if filename else ""
 
         if clean_name != expected_name:

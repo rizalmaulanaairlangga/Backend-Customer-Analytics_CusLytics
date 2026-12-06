@@ -3,6 +3,27 @@ from pathlib import Path
 from pydantic import BaseModel
 
 
+def _load_local_env() -> None:
+    candidates = [
+        Path(__file__).resolve().parent.parent / '.env',
+        Path.cwd() / '.env',
+    ]
+    for env_path in candidates:
+        if not env_path.exists():
+            continue
+        for raw in env_path.read_text(encoding='utf-8').splitlines():
+            line = raw.strip()
+            if not line or line.startswith('#') or '=' not in line:
+                continue
+            key, value = line.split('=', 1)
+            key = key.strip()
+            if key and key not in os.environ:
+                os.environ[key] = value.strip()
+
+
+_load_local_env()
+
+
 class Settings(BaseModel):
     PROJECT_NAME: str = 'CusLytics API'
     PROJECT_VERSION: str = '1.0.0'
