@@ -45,10 +45,11 @@ class DatasetManager:
         key = settings.SUPABASE_SERVICE_ROLE_KEY
         if not url or not key:
             return resolved
+        import gzip
         import httpx
         runtime_dir = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data'
         os.makedirs(runtime_dir, exist_ok=True)
-        with httpx.Client(timeout=180.0) as client:
+        with httpx.Client(timeout=300.0, follow_redirects=True) as client:
             new_resolved = []
             for configured_path in configured:
                 target = cls._resolve_dataset_path(configured_path)
@@ -56,9 +57,13 @@ class DatasetManager:
                     new_resolved.append(target)
                     continue
                 target = runtime_dir / configured_path.name
-                resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}")
+                resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}.gz")
                 if resp.status_code == 200:
-                    target.write_bytes(resp.content)
+                    target.write_bytes(gzip.decompress(resp.content))
+                else:
+                    resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}")
+                    if resp.status_code == 200:
+                        target.write_bytes(resp.content)
                 new_resolved.append(target)
             return new_resolved
 
