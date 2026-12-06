@@ -1,3 +1,5 @@
+from typing import Optional
+
 from fastapi import Header, HTTPException, Request, status
 
 from app.services.guest_auth_store import GuestSessionStore
