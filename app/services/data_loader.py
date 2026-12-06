@@ -27,24 +27,40 @@ class DatasetManager:
     _customer_analytics_cache: Optional[Dict[str, Any]] = None
     
     @classmethod
-    def _ensure_dataset_files(cls) -> None:
-        files = [settings.DATA_PATH, settings.SALES_DATA_PATH, settings.CUSTOMER_RFM_TRANSACTIONS_PATH, settings.CUSTOMER_RFM_PATH]
-        if all(os.path.exists(str(p)) for p in files):
-            return
+    def _resolve_dataset_path(cls, configured: Path) -> Path:
+        if os.path.exists(str(configured)):
+            return configured
+        runtime = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data' / configured.name
+        if os.path.exists(str(runtime)):
+            return runtime
+        return configured
+
+    @classmethod
+    def _ensure_dataset_files(cls) -> List[Path]:
+        configured = [settings.DATA_PATH, settings.SALES_DATA_PATH, settings.CUSTOMER_RFM_TRANSACTIONS_PATH, settings.CUSTOMER_RFM_PATH]
+        resolved = [cls._resolve_dataset_path(p) for p in configured]
+        if all(os.path.exists(str(p)) for p in resolved):
+            return resolved
         url = settings.SUPABASE_URL.rstrip('/')
         key = settings.SUPABASE_SERVICE_ROLE_KEY
         if not url or not key:
-            return
+            return resolved
         import httpx
-        os.makedirs(settings.DATA_PATH.parent, exist_ok=True)
-        with httpx.Client(timeout=120.0) as client:
-            for p in files:
-                if os.path.exists(str(p)):
+        runtime_dir = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data'
+        os.makedirs(runtime_dir, exist_ok=True)
+        with httpx.Client(timeout=180.0) as client:
+            new_resolved = []
+            for configured_path in configured:
+                target = cls._resolve_dataset_path(configured_path)
+                if os.path.exists(str(target)):
+                    new_resolved.append(target)
                     continue
-                name = p.name
-                resp = client.get(f"{url}/storage/v1/object/public/datasets/{name}")
+                target = runtime_dir / configured_path.name
+                resp = client.get(f"{url}/storage/v1/object/public/datasets/{configured_path.name}")
                 if resp.status_code == 200:
-                    p.write_bytes(resp.content)
+                    target.write_bytes(resp.content)
+                new_resolved.append(target)
+            return new_resolved
 
     @classmethod
     def _read_csv(cls, path: str, **kwargs) -> pd.DataFrame:
@@ -61,14 +77,15 @@ class DatasetManager:
     def load_dataset(cls, csv_path: Optional[str] = None):
         cls._ready = False
         cls._customer_analytics_cache = None
-        path = csv_path or str(settings.DATA_PATH)
-        print(f"[DatasetManager] Loading dataset from {path}...")
+        configured_main = Path(csv_path) if csv_path else settings.DATA_PATH
+        resolved_main, resolved_sales, resolved_customer, resolved_rfm = [cls._resolve_dataset_path(configured_main)] + cls._ensure_dataset_files()[1:] if csv_path else cls._ensure_dataset_files()
+        print(f"[DatasetManager] Loading dataset from {resolved_main}...")
         df = cls._read_csv(
-            path,
+            str(resolved_main),
             dtype={"Invoice": "string", "StockCode": "string"}
         )
         sales_df = cls._read_csv(
-            str(settings.SALES_DATA_PATH),
+            str(resolved_sales),
             dtype={
                 "Invoice": "string",
                 "StockCode": "string",
@@ -76,12 +93,12 @@ class DatasetManager:
             }
         )
         customer_df = cls._read_csv(
-            str(settings.CUSTOMER_RFM_TRANSACTIONS_PATH),
+            str(resolved_customer),
             usecols=["Invoice", "InvoiceDate", "Customer ID", "Revenue"],
             dtype={"Invoice": "string", "Customer ID": "string"}
         )
         rfm = cls._read_csv(
-            str(settings.CUSTOMER_RFM_PATH),
+            str(resolved_rfm),
             usecols=["Customer ID", "Recency", "Frequency", "Monetary", "SnapshotDate"],
             dtype={"Customer ID": "string"}
         )

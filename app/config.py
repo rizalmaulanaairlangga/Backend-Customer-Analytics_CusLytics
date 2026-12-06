@@ -9,11 +9,12 @@ class Settings(BaseModel):
     API_V1_STR: str = '/api/v1'
 
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
+    _RUNTIME_DIR: Path = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) if (os.getenv('VERCEL') or os.getenv('RUNTIME_DIR')) else BASE_DIR
     DATA_PATH: Path = BASE_DIR / 'data' / 'cleaned_transactions.csv'
     SALES_DATA_PATH: Path = BASE_DIR / 'data' / 'sales_transactions.csv'
     CUSTOMER_RFM_TRANSACTIONS_PATH: Path = BASE_DIR / 'data' / 'customer_rfm_transactions.csv'
     CUSTOMER_RFM_PATH: Path = BASE_DIR / 'data' / 'customer_rfm.csv'
-    STORAGE_DIR: Path = BASE_DIR / 'storage'
+    STORAGE_DIR: Path = _RUNTIME_DIR / 'storage'
     EXPERIMENTS_FILE: Path = STORAGE_DIR / 'experiments.json'
 
     CURRENCY_CODE: str = 'GBP'
@@ -31,4 +32,8 @@ class Settings(BaseModel):
 
 
 settings = Settings()
-os.makedirs(settings.STORAGE_DIR, exist_ok=True)
+try:
+    os.makedirs(settings.STORAGE_DIR, exist_ok=True)
+except Exception:
+    # Serverless/read-only environments may not allow writing here at import time.
+    pass
