@@ -84,5 +84,67 @@ class DatasetLoaderTests(unittest.TestCase):
                 self.assertEqual(DatasetManager.get_observation_date_str(), "2011-01-04")
 
 
+class DateFilteringTests(unittest.TestCase):
+    def _set_clean_df(self):
+        df = pd.DataFrame(
+            [
+                ["A-1", "P1", "Product 1", 2, "2009-12-01 07:45:00", 5.0, "123", "UK"],
+                ["A-2", "P1", "Product 1", 3, "2010-06-15 10:00:00", 5.0, "123", "UK"],
+                ["A-3", "P1", "Product 1", 1, "2010-06-15 23:59:59", 5.0, "123", "UK"],
+                ["A-4", "P1", "Product 1", 1, "2011-12-09 12:50:00", 5.0, "123", "UK"],
+            ],
+            columns=["Invoice", "StockCode", "Description", "Quantity", "InvoiceDate", "Price", "Customer ID", "Country"],
+        )
+        df["TotalAmount"] = df["Quantity"] * df["Price"]
+        df["InvoiceDate"] = pd.to_datetime(df["InvoiceDate"])
+        DatasetManager._clean_df = df
+        DatasetManager._date_range = {"start": "2009-12-01", "end": "2011-12-09"}
+        DatasetManager._loaded_at = "2011-12-10T00:00:00"
+        return df
+
+    def test_dataset_date_range_is_read_from_data(self):
+        self._set_clean_df()
+        self.assertEqual(DatasetManager.get_date_range(), {"start": "2009-12-01", "end": "2011-12-09"})
+
+    def test_start_date_inclusive_and_end_date_inclusive_end_of_day(self):
+        self._set_clean_df()
+        result = DatasetManager.get_dashboard_data(start_date="2010-06-15", end_date="2010-06-15", interval="day")
+        self.assertEqual(result["metrics"]["uniqueInvoices"]["value"], 2)
+        self.assertEqual(result["filters"]["startDate"], "2010-06-15")
+        self.assertEqual(result["filters"]["endDate"], "2010-06-15")
+
+    def test_full_range_returns_all_rows(self):
+        self._set_clean_df()
+        result = DatasetManager.get_dashboard_data(start_date="2009-12-01", end_date="2011-12-09")
+        self.assertEqual(result["metrics"]["uniqueInvoices"]["value"], 4)
+
+    def test_unfiltered_returns_full_dataset_range_in_filters(self):
+        self._set_clean_df()
+        result = DatasetManager.get_dashboard_data()
+        self.assertEqual(result["metrics"]["uniqueInvoices"]["value"], 4)
+        self.assertEqual(result["filters"]["startDate"], "2009-12-01")
+        self.assertEqual(result["filters"]["endDate"], "2011-12-09")
+
+    def test_invalid_date_string_is_rejected(self):
+        self._set_clean_df()
+        with self.assertRaises(ValueError):
+            DatasetManager.get_dashboard_data(start_date="not-a-date", end_date="2010-06-15")
+
+    def test_impossible_calendar_date_is_rejected(self):
+        self._set_clean_df()
+        with self.assertRaises(ValueError):
+            DatasetManager.get_dashboard_data(start_date="2025-02-30", end_date="2025-03-01")
+
+    def test_non_iso_format_is_rejected(self):
+        self._set_clean_df()
+        with self.assertRaises(ValueError):
+            DatasetManager.get_dashboard_data(start_date="15/06/2010", end_date="2010-06-20")
+
+    def test_start_after_end_is_rejected(self):
+        self._set_clean_df()
+        with self.assertRaises(ValueError):
+            DatasetManager.get_dashboard_data(start_date="2011-12-09", end_date="2009-12-01")
+
+
 if __name__ == "__main__":
     unittest.main()

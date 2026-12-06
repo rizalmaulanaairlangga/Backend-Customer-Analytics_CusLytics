@@ -109,6 +109,21 @@ class CustomerHistoryTests(unittest.TestCase):
         self.assertEqual(customer["customerId"], "123")
         self.assertNotIn("history", customer)
 
+    def test_customer_snapshot_returns_503_until_dataset_processing_is_complete(self):
+        app = FastAPI()
+        app.include_router(router, prefix="/api/v1")
+        with (
+            patch.object(DatasetManager, "_ready", False),
+            patch.object(DatasetManager, "_raw_df", pd.DataFrame()),
+            patch.object(DatasetManager, "_clean_df", pd.DataFrame()),
+            patch.object(DatasetManager, "_rfm_df", pd.DataFrame()),
+            patch.object(DatasetManager, "get_customer_analytics_data", side_effect=AssertionError("partial data must not be sent")),
+        ):
+            response = TestClient(app).get("/api/v1/analytics/customers")
+
+        self.assertEqual(response.status_code, 503)
+        self.assertNotIn("partial data", response.text)
+
 
 if __name__ == "__main__":
     unittest.main()

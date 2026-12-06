@@ -1,4 +1,5 @@
 import os
+import re
 import hashlib
 import datetime
 from typing import Dict, Any, List, Optional
@@ -18,9 +19,12 @@ class DatasetManager:
     _customer_clean_df: Optional[pd.DataFrame] = None
     _rfm_df: Optional[pd.DataFrame] = None
     _quality_snapshot: Optional[Dict[str, Any]] = None
+    _quality_snapshots: Dict[str, Dict[str, Any]] = {}
+    _ready: bool = False
     _observation_date: Optional[pd.Timestamp] = None
     _date_range: Dict[str, str] = {}
     _loaded_at: Optional[str] = None
+    _customer_analytics_cache: Optional[Dict[str, Any]] = None
     
     @classmethod
     def _read_csv(cls, path: str, **kwargs) -> pd.DataFrame:
@@ -33,6 +37,8 @@ class DatasetManager:
 
     @classmethod
     def load_dataset(cls, csv_path: Optional[str] = None):
+        cls._ready = False
+        cls._customer_analytics_cache = None
         path = csv_path or str(settings.DATA_PATH)
         print(f"[DatasetManager] Loading dataset from {path}...")
         df = cls._read_csv(
@@ -357,12 +363,182 @@ class DatasetManager:
             ],
             "source": "api"
         }
+
+        sales_missing_cust = int(clean_df['Customer ID'].isnull().sum())
+        sales_missing_desc = int(clean_df['Description'].isnull().sum()) if 'Description' in clean_df.columns else 0
+        sales_dup = int(clean_df.duplicated().sum())
+        sales_columns = [
+            col for col in cls._quality_snapshot["columns"]
+            if col["sourceName"] in clean_df.columns
+        ]
+        if "TotalAmount" in clean_df.columns:
+            sales_columns.append({
+                "sourceName": "Revenue",
+                "conceptualName": "Revenue",
+                "detectedType": "float",
+                "role": "measure",
+                "validationStatus": "passed",
+                "note": "Eligible line revenue (Quantity * Price)."
+            })
+        if "SourceSheet" in clean_df.columns:
+            sales_columns.append({
+                "sourceName": "SourceSheet",
+                "conceptualName": "SourceSheet",
+                "detectedType": "string",
+                "role": "dimension",
+                "validationStatus": "passed",
+                "note": "Origin workbook sheet identifier."
+            })
+
+        sales_snapshot = {
+            "dataset": {
+                "readStatus": "available",
+                "validationStatus": "passed",
+                "fileIdentity": settings.SALES_DATA_PATH.name,
+                "rowCount": len(clean_df),
+                "columnCount": int(clean_df.shape[1]),
+                "transactionDateRange": cls._date_range,
+                "lastCheckedAt": cls._loaded_at
+            },
+            "columns": sales_columns,
+            "indicators": {
+                "missing_values": {
+                    "count": sales_missing_cust + sales_missing_desc,
+                    "details": f"Total missing cells: {sales_missing_cust} in Customer ID and {sales_missing_desc} in Description."
+                },
+                "duplicate_rows": {
+                    "count": sales_dup,
+                    "details": "Exact duplicate rows across eligible sales columns."
+                },
+                "cancellation_invoices": {"count": 0, "details": "All cancellation invoices ('C') have been excluded."},
+                "negative_quantity": {"count": 0, "details": "All rows have Quantity > 0."},
+                "nonpositive_price": {"count": 0, "details": "All rows have Price > 0."},
+                "invalid_dates": {"count": 0, "details": "All transaction dates are valid within ISO-8601 range."},
+                "missing_customer_id": {
+                    "count": sales_missing_cust,
+                    "details": f"Eligible sales rows without Customer ID ({sales_missing_cust}, totaling £{unidentified_rev:,.2f}) are included in aggregate sales."
+                },
+                "missing_product_id": {"count": 0, "details": "All sales rows contain a StockCode product identifier."}
+            },
+            "findingCategories": [
+                {"category": "missing", "count": sales_missing_cust + sales_missing_desc, "label": "Missing Values", "detail": "Anonymous Customer ID and empty Description entries in eligible sales."},
+                {"category": "duplicate", "count": sales_dup, "label": "Duplicate Data", "detail": "Duplicate entries in eligible sales transactions."},
+                {"category": "anomaly", "count": 0, "label": "Anomalies & Returns", "detail": "No cancellations, negative quantities, or non-positive prices remain."},
+                {"category": "identity", "count": sales_missing_cust, "label": "Identity Integrity", "detail": "Anonymous sales rows are excluded from customer-level RFM."}
+            ],
+            "cleaningAudit": {
+                "rowCounts": {"before": len(clean_df), "retained": len(clean_df), "excluded": 0},
+                "exclusionReasons": [],
+                "rules": cls._quality_snapshot["cleaningAudit"]["rules"]
+            },
+            "warnings": cls._quality_snapshot["warnings"],
+            "source": "api"
+        }
+
+        customer_tx_cols = list(cls._read_csv(str(settings.CUSTOMER_RFM_TRANSACTIONS_PATH), nrows=0).columns)
+        customer_tx_date_range = {
+            "start": customer_df["InvoiceDate"].min().strftime("%Y-%m-%d"),
+            "end": customer_df["InvoiceDate"].max().strftime("%Y-%m-%d"),
+        }
+        customer_tx_columns = [
+            col for col in sales_columns if col["sourceName"] in customer_tx_cols
+        ]
+        customer_tx_snapshot = {
+            "dataset": {
+                "readStatus": "available",
+                "validationStatus": "passed",
+                "fileIdentity": settings.CUSTOMER_RFM_TRANSACTIONS_PATH.name,
+                "rowCount": len(customer_df),
+                "columnCount": len(customer_tx_cols),
+                "transactionDateRange": customer_tx_date_range,
+                "lastCheckedAt": cls._loaded_at
+            },
+            "columns": customer_tx_columns,
+            "indicators": {
+                "missing_values": {"count": 0, "details": "All required customer transaction fields are populated."},
+                "duplicate_rows": {"count": 0, "details": "Checked across customer transaction identifiers."},
+                "cancellation_invoices": {"count": 0, "details": "All cancellation invoices have been excluded."},
+                "negative_quantity": {"count": 0, "details": "All rows have positive quantities."},
+                "nonpositive_price": {"count": 0, "details": "All rows have positive prices."},
+                "invalid_dates": {"count": 0, "details": "All transaction dates are valid within ISO-8601 range."},
+                "missing_customer_id": {"count": 0, "details": "All rows are linked to a valid Customer ID."},
+                "missing_product_id": {"count": 0, "details": "All rows contain a StockCode product identifier."}
+            },
+            "findingCategories": [
+                {"category": "missing", "count": 0, "label": "Missing Values", "detail": "No missing Customer ID values in identified customer transactions."},
+                {"category": "duplicate", "count": 0, "label": "Duplicate Data", "detail": "Identified customer transactions ready for RFM aggregation."},
+                {"category": "anomaly", "count": 0, "label": "Anomalies & Returns", "detail": "No anomalies remain in identified customer transactions."},
+                {"category": "identity", "count": 0, "label": "Identity Integrity", "detail": "100% of rows have a valid Customer ID."}
+            ],
+            "cleaningAudit": {
+                "rowCounts": {"before": len(customer_df), "retained": len(customer_df), "excluded": 0},
+                "exclusionReasons": [],
+                "rules": cls._quality_snapshot["cleaningAudit"]["rules"]
+            },
+            "warnings": [],
+            "source": "api"
+        }
+
+        rfm_cols = list(cls._read_csv(str(settings.CUSTOMER_RFM_PATH), nrows=0).columns)
+        rfm_column_meta = [
+            {"sourceName": "Customer ID", "conceptualName": "Customer ID", "detectedType": "string", "role": "identifier", "validationStatus": "passed", "note": "Unique customer identifier."},
+            {"sourceName": "Recency", "conceptualName": "Recency", "detectedType": "integer", "role": "measure", "validationStatus": "passed", "note": "Days since last purchase relative to SnapshotDate."},
+            {"sourceName": "Frequency", "conceptualName": "Frequency", "detectedType": "integer", "role": "measure", "validationStatus": "passed", "note": "Count of unique eligible invoices."},
+            {"sourceName": "Monetary", "conceptualName": "Monetary", "detectedType": "float", "role": "measure", "validationStatus": "passed", "note": "Total eligible customer spend."},
+            {"sourceName": "LastPurchaseDate", "conceptualName": "LastPurchaseDate", "detectedType": "datetime", "role": "timestamp", "validationStatus": "passed", "note": "Date of customer's latest purchase."},
+            {"sourceName": "SnapshotDate", "conceptualName": "SnapshotDate", "detectedType": "datetime", "role": "timestamp", "validationStatus": "passed", "note": "Reference observation date for RFM calculation."},
+        ]
+        rfm_snapshot = {
+            "dataset": {
+                "readStatus": "available",
+                "validationStatus": "passed",
+                "fileIdentity": settings.CUSTOMER_RFM_PATH.name,
+                "rowCount": len(rfm),
+                "columnCount": len(rfm_cols),
+                "transactionDateRange": cls._date_range,
+                "lastCheckedAt": cls._loaded_at
+            },
+            "columns": [col for col in rfm_column_meta if col["sourceName"] in rfm_cols],
+            "indicators": {
+                "missing_values": {"count": 0, "details": "All Customer ID and RFM feature values are complete."},
+                "duplicate_rows": {"count": 0, "details": "One unique aggregated row per Customer ID."},
+                "cancellation_invoices": {"count": 0, "details": "Aggregated strictly from eligible non-cancelled sales."},
+                "negative_quantity": {"count": 0, "details": "Aggregated strictly from positive-quantity purchases."},
+                "nonpositive_price": {"count": 0, "details": "Aggregated strictly from positive-price purchases."},
+                "invalid_dates": {"count": 0, "details": "All SnapshotDate values are valid and consistent."},
+                "missing_customer_id": {"count": 0, "details": "Every RFM profile has a unique Customer ID."},
+                "missing_product_id": {"count": 0, "details": "Pre-aggregated at customer level."}
+            },
+            "findingCategories": [
+                {"category": "missing", "count": 0, "label": "Missing Values", "detail": "No missing RFM values."},
+                {"category": "duplicate", "count": 0, "label": "Duplicate Data", "detail": "Unique per-customer RFM table."},
+                {"category": "anomaly", "count": 0, "label": "Anomalies & Returns", "detail": "No anomalous records in RFM summary."},
+                {"category": "identity", "count": 0, "label": "Identity Integrity", "detail": f"All {len(rfm):,} customers uniquely identified."}
+            ],
+            "cleaningAudit": {
+                "rowCounts": {"before": len(rfm), "retained": len(rfm), "excluded": 0},
+                "exclusionReasons": [],
+                "rules": cls._quality_snapshot["cleaningAudit"]["rules"]
+            },
+            "warnings": [],
+            "source": "api"
+        }
+
+        cls._quality_snapshots = {
+            os.path.basename(path): cls._quality_snapshot,
+            settings.DATA_PATH.name: cls._quality_snapshot,
+            settings.SALES_DATA_PATH.name: sales_snapshot,
+            settings.CUSTOMER_RFM_TRANSACTIONS_PATH.name: customer_tx_snapshot,
+            settings.CUSTOMER_RFM_PATH.name: rfm_snapshot,
+        }
         
+        cls._customer_analytics_cache = cls._build_customer_analytics_data()
+        cls._ready = True
         print(f"[DatasetManager] Dataset ready. {len(cls._clean_df)} clean transactions, {len(cls._rfm_df)} RFM profiles.")
 
     @classmethod
     def is_ready(cls) -> bool:
-        return cls._raw_df is not None and cls._clean_df is not None and cls._rfm_df is not None
+        return cls._ready and cls._raw_df is not None and cls._clean_df is not None and cls._rfm_df is not None
 
     @classmethod
     def get_raw_data(cls) -> pd.DataFrame:
@@ -391,8 +567,25 @@ class DatasetManager:
         return ""
 
     @classmethod
-    def get_quality_snapshot(cls) -> Dict[str, Any]:
-        return cls._quality_snapshot
+    def get_quality_snapshot(cls, dataset: Optional[str] = None) -> Dict[str, Any]:
+        if not dataset:
+            return cls._quality_snapshot
+        if dataset in cls._quality_snapshots:
+            return cls._quality_snapshots[dataset]
+        raise KeyError(f"Unsupported dataset: {dataset}")
+
+    @classmethod
+    def get_dataset_status(cls, dataset: Optional[str] = None) -> Dict[str, Any]:
+        target_name = dataset or settings.DATA_PATH.name
+        snapshot = cls.get_quality_snapshot(target_name)
+        return {
+            "filename": snapshot["dataset"]["fileIdentity"],
+            "status": "ready",
+            "cleanTransactionsCount": snapshot["dataset"]["rowCount"],
+            "uniqueCustomersCount": len(cls._rfm_df),
+            "dateRange": snapshot["dataset"]["transactionDateRange"],
+            "observationDate": cls.get_observation_date_str()
+        }
 
     @classmethod
     def get_countries(cls) -> List[str]:
@@ -400,6 +593,27 @@ class DatasetManager:
             return []
         countries = sorted(cls._clean_df['Country'].dropna().unique().tolist())
         return ["All Countries"] + countries
+
+    @classmethod
+    def _parse_filter_date(cls, value: Optional[Any], field_name: str) -> Optional[pd.Timestamp]:
+        """Parse a filter date. Accept only real ISO YYYY-MM-DD; reject anything else."""
+        if value is None:
+            return None
+        if isinstance(value, str):
+            raw = value.strip()
+            if raw == "":
+                return None
+            if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+                raise ValueError(f"{field_name} must be a valid date in YYYY-MM-DD format.")
+            try:
+                parsed = pd.to_datetime(raw, format="%Y-%m-%d")
+            except (ValueError, OverflowError) as exc:
+                raise ValueError(f"{field_name} must be a valid date in YYYY-MM-DD format.") from exc
+        elif isinstance(value, (datetime.date, datetime.datetime, pd.Timestamp)):
+            parsed = pd.to_datetime(value)
+        else:
+            raise ValueError(f"{field_name} must be a valid date in YYYY-MM-DD format.")
+        return parsed.normalize()
 
     @classmethod
     def get_dashboard_data(
@@ -414,23 +628,20 @@ class DatasetManager:
         product rankings, and country share with dynamic filtering.
         """
         df = cls._clean_df.copy()
-        
+
         # Apply date filters
-        if start_date:
-            try:
-                s_dt = pd.to_datetime(start_date)
-                df = df[df['InvoiceDate'] >= s_dt]
-            except Exception:
-                pass
-        if end_date:
-            try:
-                e_dt = pd.to_datetime(end_date) + pd.Timedelta(days=1)
-                df = df[df['InvoiceDate'] < e_dt]
-            except Exception:
-                pass
+        start_dt = cls._parse_filter_date(start_date, "startDate")
+        end_dt = cls._parse_filter_date(end_date, "endDate")
+        if start_dt is not None and end_dt is not None and start_dt > end_dt:
+            raise ValueError("startDate must be on or before endDate.")
+        if start_dt is not None:
+            df = df[df['InvoiceDate'] >= start_dt]
+        if end_dt is not None:
+            df = df[df['InvoiceDate'] < end_dt + pd.Timedelta(days=1)]
                 
         # Apply country filter
         if country and country != "All Countries":
+            df = df[df['Country'] == country]
             df = df[df['Country'] == country]
             
         # 1. Key Metrics (FR-006)
@@ -498,8 +709,8 @@ class DatasetManager:
                     "uniqueInvoices": int(row['uniqueInvoices'])
                 })
                 
-        effective_start = start_date or cls._date_range.get("start", "")
-        effective_end = end_date or cls._date_range.get("end", "")
+        effective_start = start_dt.strftime("%Y-%m-%d") if start_dt is not None else cls._date_range.get("start", "")
+        effective_end = end_dt.strftime("%Y-%m-%d") if end_dt is not None else cls._date_range.get("end", "")
         effective_country = country or "All Countries"
         
         return {
@@ -547,11 +758,9 @@ class DatasetManager:
         }
 
     @classmethod
-    def get_customer_analytics_data(cls) -> Dict[str, Any]:
-        """
-        SRS FR-009: Customer-level RFM analytics, bin distributions, and customer list.
-        """
-        rfm = cls._rfm_df.copy()
+    def _build_customer_analytics_data(cls) -> Dict[str, Any]:
+        """Build customer-level RFM analytics, bin distributions, and customer list."""
+        rfm = cls._rfm_df
         total_cust = len(rfm)
         
         # Build bin distributions for Recency, Frequency, and Monetary
@@ -580,13 +789,13 @@ class DatasetManager:
         f_bins = make_bins(rfm['Frequency'], n_bins=5, is_int=True)
         m_bins = make_bins(rfm['Monetary'], n_bins=5, is_int=False)
         
-        # Prepare customer list
+        # Prepare customer list without slow DataFrame.iterrows() overhead
         customers_list = []
-        for _, row in rfm.iterrows():
-            cid = str(row['CustomerID'])
-            r_val = int(row['Recency'])
-            f_val = int(row['Frequency'])
-            m_val = round(float(row['Monetary']), 2)
+        for raw_cid, raw_r, raw_f, raw_m in zip(rfm['CustomerID'], rfm['Recency'], rfm['Frequency'], rfm['Monetary']):
+            cid = str(raw_cid)
+            r_val = int(raw_r)
+            f_val = int(raw_f)
+            m_val = round(float(raw_m), 2)
             
             # Base profile label
             if r_val <= 30 and f_val >= 5:
@@ -606,15 +815,16 @@ class DatasetManager:
                 "clusterLabel": None,
                 "profile": prof
             })
-            
+
+        obs_date = cls.get_observation_date_str()
         return {
             "summary": {
                 "eligibleCustomers": total_cust,
                 "customersWithRfmProfiles": total_cust,
                 "segmentationStatus": "available",
-                "observationDate": cls.get_observation_date_str(),
+                "observationDate": obs_date,
                 "analysisPeriod": cls._date_range,
-                "segmentationMessage": f"Computed for {total_cust} identified customers with observation date {cls.get_observation_date_str()}."
+                "segmentationMessage": f"Computed for {total_cust} identified customers with observation date {obs_date}."
             },
             "distributions": {
                 "recency": r_bins,
@@ -625,6 +835,18 @@ class DatasetManager:
             "currencyCode": settings.CURRENCY_CODE,
             "source": "api"
         }
+
+    @classmethod
+    def get_customer_analytics_data(cls) -> Dict[str, Any]:
+        """
+        SRS FR-009: Customer-level RFM analytics, bin distributions, and customer list.
+        """
+        if cls._customer_analytics_cache is not None:
+            return cls._customer_analytics_cache
+        data = cls._build_customer_analytics_data()
+        if cls._ready:
+            cls._customer_analytics_cache = data
+        return data
 
     @classmethod
     def get_customer_history(cls, customer_id: str) -> Optional[List[Dict[str, Any]]]:

@@ -1,9 +1,11 @@
 from typing import Optional
-from fastapi import APIRouter, Response, HTTPException, Query, Depends
+from fastapi import APIRouter, Response, HTTPException, Query, Depends, Header
 from app.services.data_loader import DatasetManager
 from app.services.experiment_store import ExperimentStore
 from app.core.exceptions import DatasetNotReadyException
+from app.core.i18n import get_message, get_report_metadata, resolve_language
 from app.core.security import verify_admin_access
+from app.core.guest import require_guest
 from app.schemas.reports import ReportExportRequest
 from app.services.pdf_generator import generate_csv_report, generate_excel_report, generate_pdf_report
 from app.ml_engine.segmentation import execute_kmeans_pipeline
@@ -13,7 +15,9 @@ router = APIRouter(prefix="/reports", tags=["Reports"])
 def _build_report_payload(
     report_type: str,
     experiment_id: Optional[str] = None,
-    filters: Optional[dict] = None
+    filters: Optional[dict] = None,
+    lang: str = "en",
+    guest_user_id: Optional[str] = None,
 ):
     """Prepare tabular data for CSV, Excel, or PDF export with applied filters."""
     if not DatasetManager.is_ready():
@@ -33,8 +37,9 @@ def _build_report_payload(
             interval="month"
         )
         trend = dash.get("trend", [])
-        title = "Monthly Sales Summary"
-        columns = ["Period", "Sales Value (£)", "Unique Invoices", "Units Sold"]
+        meta = get_report_metadata("sales-summary", lang)
+        title = str(meta["title"])
+        columns = list(meta["columns"])
         rows = [
             [p["period"], f"£{p['salesValue']:,.2f}", p["uniqueInvoices"], p["unitsSold"]]
             for p in trend
@@ -63,8 +68,9 @@ def _build_report_payload(
         else:
             products.sort(key=lambda x: x.get("salesValue", 0), reverse=True)
 
-        title = "Top Product Performance Ranking"
-        columns = ["StockCode", "Description", "Total Sales (£)", "Units Sold", "Unique Invoices"]
+        meta = get_report_metadata("product-performance", lang)
+        title = str(meta["title"])
+        columns = list(meta["columns"])
         rows = [
             [prod["productId"], prod["description"], f"£{prod['salesValue']:,.2f}", prod["unitsSold"], prod["uniqueInvoices"]]
             for prod in products
@@ -82,8 +88,9 @@ def _build_report_payload(
         
     elif report_type == "customer-rfm":
         rfm = DatasetManager.get_rfm_data()
-        title = "Identified Customer RFM Profiles"
-        columns = ["Customer ID", "Recency (Days)", "Frequency (Invoices)", "Monetary (£)"]
+        meta = get_report_metadata("customer-rfm", lang)
+        title = str(meta["title"])
+        columns = list(meta["columns"])
         rows = [
             [row["CustomerID"], row["Recency"], row["Frequency"], f"£{row['Monetary']:,.2f}"]
             for _, row in rfm.head(500).iterrows()  # First 500 rows for PDF
@@ -91,17 +98,18 @@ def _build_report_payload(
         export_data = rfm.to_dict(orient="records")
         
     elif report_type in ["kmeans-segmentation", "model-evaluation"]:
-        exp_id = experiment_id or ExperimentStore.get_latest_experiment_id()
+        exp_id = experiment_id or (ExperimentStore.get_latest_experiment_id(guest_user_id) if guest_user_id else None)
         if not exp_id:
             res = execute_kmeans_pipeline(
                 DatasetManager.get_rfm_data(),
                 k=4,
                 random_seed=42,
-                date_range=DatasetManager.get_date_range()
+                date_range=DatasetManager.get_date_range(),
+                guest_user_id=guest_user_id,
             )
             eval_data = res["evaluation"]
         else:
-            eval_data = ExperimentStore.get_evaluation(exp_id)
+            eval_data = ExperimentStore.get_evaluation(guest_user_id, exp_id) if guest_user_id else None
             if not eval_data:
                 res = execute_kmeans_pipeline(
                     DatasetManager.get_rfm_data(),
@@ -112,8 +120,10 @@ def _build_report_payload(
                 eval_data = res["evaluation"]
                 
         clusters = eval_data.get("clusters", [])
-        title = f"K-Means Segmentation Evaluation ({eval_data['experiment'].get('id', 'N/A')})"
-        columns = ["Cluster ID", "Customer Count", "Percentage (%)", "Mean Recency", "Mean Frequency", "Mean Monetary (£)"]
+        exp_label = str(eval_data['experiment'].get('id', 'N/A'))
+        meta = get_report_metadata("kmeans-segmentation", lang, experiment_id=exp_label)
+        title = str(meta["title"])
+        columns = list(meta["columns"])
         rows = [
             [
                 f"Cluster {c['clusterId']}",
@@ -137,16 +147,25 @@ def _build_report_payload(
             for c in clusters
         ]
     else:
-        raise HTTPException(status_code=400, detail=f"Report type '{report_type}' is not supported.")
+        raise HTTPException(status_code=400, detail=get_message("unsupported_report_type", lang, report_type=report_type))
         
     return title, columns, rows, export_data
 
 @router.post("/export")
-def export_report_post(payload: ReportExportRequest, _: bool = Depends(verify_admin_access)):
+def export_report_post(
+    payload: ReportExportRequest,
+    lang: Optional[str] = Query(None, description="Response language (id/en)"),
+    accept_language: Optional[str] = Header(None, alias="Accept-Language"),
+    _: bool = Depends(verify_admin_access),
+):
     """
     SRS FR-016: Export analytics and experiment results in CSV, XLSX, or PDF format.
     """
-    title, columns, rows, export_data = _build_report_payload(payload.reportType, payload.experimentId, payload.filters)
+    resolved_lang = resolve_language(lang, accept_language)
+    try:
+        title, columns, rows, export_data = _build_report_payload(payload.reportType, payload.experimentId, payload.filters, lang=resolved_lang)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     fmt = payload.format.lower()
     
     if fmt == "csv":
@@ -154,7 +173,12 @@ def export_report_post(payload: ReportExportRequest, _: bool = Depends(verify_ad
         media_type = "text/csv"
         filename = f"{payload.reportType}.csv"
     elif fmt in ["xlsx", "excel"]:
-        content = generate_excel_report(export_data, sheet_name=payload.reportType[:30])
+        content = generate_excel_report(
+            export_data,
+            sheet_name=payload.reportType[:30],
+            report_type=payload.reportType,
+            title=title,
+        )
         media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         filename = f"{payload.reportType}.xlsx"
     elif fmt == "pdf":
@@ -162,7 +186,7 @@ def export_report_post(payload: ReportExportRequest, _: bool = Depends(verify_ad
         media_type = "application/pdf"
         filename = f"{payload.reportType}.pdf"
     else:
-        raise HTTPException(status_code=400, detail=f"Format '{payload.format}' is not supported. Choose csv, xlsx, or pdf.")
+        raise HTTPException(status_code=400, detail=get_message("unsupported_format", resolved_lang, format=payload.format))
         
     return Response(
         content=content,
@@ -181,6 +205,8 @@ def export_report_get(
     startDate: Optional[str] = Query(None, description="Filter start date"),
     endDate: Optional[str] = Query(None, description="Filter end date"),
     country: Optional[str] = Query(None, description="Filter country"),
+    lang: Optional[str] = Query(None, description="Response language (id/en)"),
+    accept_language: Optional[str] = Header(None, alias="Accept-Language"),
     _: bool = Depends(verify_admin_access)
 ):
     """GET endpoint for direct browser file downloads."""
@@ -192,4 +218,4 @@ def export_report_get(
     if country:
         filters["country"] = country
     req = ReportExportRequest(reportType=reportType, format=format, experimentId=experimentId, filters=filters)
-    return export_report_post(req, _)
+    return export_report_post(req, lang=lang, accept_language=accept_language, _=_)

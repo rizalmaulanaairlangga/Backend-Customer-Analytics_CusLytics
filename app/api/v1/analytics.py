@@ -1,7 +1,8 @@
 from typing import List, Optional
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from app.services.data_loader import DatasetManager
 from app.core.exceptions import DatasetNotReadyException
+from app.core.i18n import get_message, resolve_language
 from app.schemas.analytics import DashboardSnapshot
 from app.schemas.customer_analytics import CustomerAnalyticsSnapshot, CustomerHistoryPoint
 
@@ -21,13 +22,16 @@ def get_dashboard_analytics(
     """
     if not DatasetManager.is_ready():
         raise DatasetNotReadyException()
-        
-    return DatasetManager.get_dashboard_data(
-        start_date=startDate,
-        end_date=endDate,
-        country=country,
-        interval=interval
-    )
+
+    try:
+        return DatasetManager.get_dashboard_data(
+            start_date=startDate,
+            end_date=endDate,
+            country=country,
+            interval=interval
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 @router.get(
     "/customers",
@@ -46,14 +50,19 @@ def get_customer_analytics():
     return DatasetManager.get_customer_analytics_data()
 
 @router.get("/customers/{customer_id}/history", response_model=List[CustomerHistoryPoint])
-def get_customer_transaction_history(customer_id: str):
+def get_customer_transaction_history(
+    customer_id: str,
+    lang: Optional[str] = Query(None, description="Response language (id/en)"),
+    accept_language: Optional[str] = Header(None, alias="Accept-Language"),
+):
     """Return monthly sales and invoice counts for a customer's detail view."""
     if not DatasetManager.is_ready():
         raise DatasetNotReadyException()
 
     history = DatasetManager.get_customer_history(customer_id)
     if history is None:
-        raise HTTPException(status_code=404, detail=f"Customer '{customer_id}' was not found.")
+        resolved_lang = resolve_language(lang, accept_language)
+        raise HTTPException(status_code=404, detail=get_message("customer_not_found", resolved_lang, customer_id=customer_id))
     return history
 
 @router.get("/countries")

@@ -15,7 +15,8 @@ def execute_kmeans_pipeline(
     rfm_df: pd.DataFrame,
     k: int = 4,
     random_seed: int = 42,
-    date_range: Optional[Dict[str, str]] = None
+    date_range: Optional[Dict[str, str]] = None,
+    guest_user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     SRS FR-010, FR-011, FR-012, FR-013:
@@ -159,7 +160,8 @@ def execute_kmeans_pipeline(
     )
     
     # Save to persistent store (NFR-04, NFR-06, FR-015)
-    ExperimentStore.save_experiment(experiment_obj, evaluation_obj, recommendations)
+    if guest_user_id:
+        ExperimentStore.save_experiment(guest_user_id, experiment_obj, evaluation_obj, recommendations)
     
     return {
         "experiment": experiment_obj,

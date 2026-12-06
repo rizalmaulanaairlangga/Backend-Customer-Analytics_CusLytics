@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "builds": [
+    {"src": "api/index.py", "use": "@vercel/python"}
+  ],
+  "routes": [
+    {"src": "/(.*)", "dest": "api/index.py"}
+  ],
+  "crons": [
+    {"path": "/api/v1/internal/cron/keep-alive", "schedule": "0 3 */2 * *"}
+  ]
+}
