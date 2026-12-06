@@ -11,11 +11,12 @@ __pycache__/
 *.pyc
 *.pyo
 
-# Dataset CSV Besar (SRS FR-001)
+# Dataset CSV besar (raw besar diabaikan; versi .gz dipush)
 *.csv
+*.xlsx
 Year 2009-2010.csv
-**/data/*.csv
-**/data/*.xlsx
+!data/customer_rfm.csv
+!data/*.csv.gz
 
 # Runtime experiment history
 storage/experiments.json

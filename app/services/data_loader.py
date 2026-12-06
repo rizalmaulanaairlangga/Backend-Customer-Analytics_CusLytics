@@ -31,9 +31,15 @@ class DatasetManager:
     def _resolve_dataset_path(cls, configured: Path) -> Path:
         if os.path.exists(str(configured)):
             return configured
+        gz = configured.with_name(configured.name + '.gz')
+        if os.path.exists(str(gz)):
+            return gz
         runtime = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data' / configured.name
         if os.path.exists(str(runtime)):
             return runtime
+        runtime_gz = Path(os.getenv('RUNTIME_DIR', '/tmp/cuslytics')) / 'data' / (configured.name + '.gz')
+        if os.path.exists(str(runtime_gz)):
+            return runtime_gz
         return configured
 
     @classmethod
@@ -73,7 +79,13 @@ class DatasetManager:
         if not os.path.exists(path):
             cls._ensure_dataset_files()
         if not os.path.exists(path):
+            gz = path + '.gz' if not path.endswith('.gz') else path
+            if os.path.exists(gz):
+                path = gz
+        if not os.path.exists(path):
             raise FileNotFoundError(f"Dataset file {path} was not found.")
+        if path.endswith('.gz'):
+            return pd.read_csv(path, encoding='utf-8', compression='gzip', **kwargs)
         with open(path, "rb") as dataset_file:
             has_utf8_bom = dataset_file.read(3) == b"\xef\xbb\xbf"
         encoding = "utf-8-sig" if has_utf8_bom else "ISO-8859-1"
@@ -91,6 +103,7 @@ class DatasetManager:
             path,
             dtype={"Invoice": "string", "StockCode": "string"}
         )
+        dataset_identity = Path(path).name.replace('.csv.gz', '.csv')
         sales_df = cls._read_csv(
             str(resolved_sales),
             dtype={
@@ -204,7 +217,7 @@ class DatasetManager:
             "dataset": {
                 "readStatus": "available",
                 "validationStatus": "passed",
-                "fileIdentity": os.path.basename(str(resolved_main)),
+                "fileIdentity": dataset_identity,
                 "rowCount": total_rows,
                 "columnCount": int(df.shape[1]),
                 "transactionDateRange": cls._date_range,
@@ -571,7 +584,7 @@ class DatasetManager:
         }
 
         cls._quality_snapshots = {
-            os.path.basename(str(resolved_main)): cls._quality_snapshot,
+            dataset_identity: cls._quality_snapshot,
             settings.DATA_PATH.name: cls._quality_snapshot,
             settings.SALES_DATA_PATH.name: sales_snapshot,
             settings.CUSTOMER_RFM_TRANSACTIONS_PATH.name: customer_tx_snapshot,
